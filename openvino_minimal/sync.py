@@ -4,7 +4,8 @@ then download and strip their wheels.
 Only x86_64 Windows and Linux wheels are mirrored: those are the platforms
 with Intel NPUs. Every CPython tag upstream ships for them is included.
 
-    python -m openvino_minimal.sync pending            # print versions to build
+    python -m openvino_minimal.sync pending            # versions with wheels missing on PyPI
+    python -m openvino_minimal.sync pending --uploads  # the missing wheels themselves
     python -m openvino_minimal.sync build VERSION      # download + strip
 """
 
@@ -44,18 +45,33 @@ def is_mirrored_wheel(filename):
     return platform == "win_amd64" or (platform.startswith("manylinux") and platform.endswith("_x86_64"))
 
 
-def pending():
+def minimal_filename(upstream_filename):
+    return "openvino_minimal" + upstream_filename[len("openvino"):]
+
+
+def pending(only_version=None):
+    """Return the stripped wheels still missing from PyPI as {version, wheel} dicts.
+
+    A version is complete only when every mirrored upstream wheel has been
+    uploaded, so a run that published part of a version is finished later.
+    """
     upstream = pypi("openvino")
     published = pypi(DIST_NAME)
-    done = set(published["releases"]) if published else set()
-    versions = []
-    for version, files in upstream["releases"].items():
+    uploaded = {f["filename"] for files in (published or {"releases": {}})["releases"].values() for f in files}
+    uploads = []
+    for version, files in sorted(upstream["releases"].items(), key=lambda item: Version(item[0])):
         parsed = Version(version)
-        if parsed.is_prerelease or parsed < FIRST_VERSION or version in done:
+        if only_version:
+            if version != only_version:
+                continue
+        elif parsed.is_prerelease or parsed < FIRST_VERSION:
             continue
-        if any(is_mirrored_wheel(f["filename"]) and not f.get("yanked") for f in files):
-            versions.append(parsed)
-    return [str(v) for v in sorted(versions)]
+        for f in files:
+            if is_mirrored_wheel(f["filename"]) and not f.get("yanked"):
+                wheel = minimal_filename(f["filename"])
+                if wheel not in uploaded:
+                    uploads.append({"version": version, "wheel": wheel})
+    return uploads
 
 
 def download(url, target, sha256):
@@ -92,7 +108,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     pending_parser = commands.add_parser("pending")
-    pending_parser.add_argument("--json", action="store_true", help="print a JSON list")
+    pending_parser.add_argument("--version", help="only this upstream version")
+    pending_parser.add_argument("--json", action="store_true", help="print the versions as a JSON list")
+    pending_parser.add_argument("--uploads", action="store_true",
+                                help="print the missing wheels as a JSON list of {version, wheel}")
     build_parser = commands.add_parser("build")
     build_parser.add_argument("version")
     build_parser.add_argument("--python-tag", help="only this CPython tag, e.g. cp312")
@@ -100,8 +119,12 @@ def main():
     build_parser.add_argument("--outdir", type=Path, default=Path("dist"))
     args = parser.parse_args()
     if args.command == "pending":
-        versions = pending()
-        print(json.dumps(versions) if args.json else "\n".join(versions))
+        uploads = pending(args.version)
+        versions = list(dict.fromkeys(item["version"] for item in uploads))
+        if args.uploads:
+            print(json.dumps(uploads))
+        else:
+            print(json.dumps(versions) if args.json else "\n".join(versions))
     else:
         build(args.version, args.downloads, args.outdir, args.python_tag)
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Upstream openvino version to build (empty: every unpublished release)"
+        description: "Upstream openvino version to build (empty: every release with wheels missing on PyPI)"
         required: false
         default: ""
       publish:
@@ -23,10 +23,11 @@ permissions:
 
 jobs:
   check:
-    name: Find unpublished upstream releases
+    name: Find wheels missing on PyPI
     runs-on: ubuntu-latest
     outputs:
       versions: ${{ steps.pending.outputs.versions }}
+      uploads: ${{ steps.pending.outputs.uploads }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,13 +38,13 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "$VERSION" ]; then
-            versions="[\"$VERSION\"]"
-          else
-            versions=$(python -m openvino_minimal.sync pending --json)
-          fi
-          echo "Versions to build: $versions"
+          args=()
+          if [ -n "$VERSION" ]; then args=(--version "$VERSION"); fi
+          versions=$(python -m openvino_minimal.sync pending --json "${args[@]}")
+          uploads=$(python -m openvino_minimal.sync pending --uploads "${args[@]}")
+          echo "Versions with wheels missing on PyPI: $versions"
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "uploads=$uploads" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.version }}
@@ -94,8 +95,12 @@ jobs:
       - name: Smoke test (runners have no NPU)
         run: python tests/smoke_test.py
 
+  # One job per wheel: PyPI attestations need one Sigstore signature per file,
+  # and a single failed signature aborts the whole upload. Uploading wheels
+  # separately, with retries, keeps a flaky signing service from blocking a
+  # release. A wheel that still fails is picked up again by the next run.
   publish:
-    name: Publish ${{ matrix.version }} to PyPI
+    name: Publish ${{ matrix.wheel }}
     needs: [check, test]
     if: github.event_name == 'schedule' || inputs.publish
     runs-on: ubuntu-latest
@@ -104,19 +109,52 @@ jobs:
       url: https://pypi.org/project/openvino-minimal/
     permissions:
       id-token: write
-      contents: write
     strategy:
-      max-parallel: 1
+      fail-fast: false
+      max-parallel: 4
       matrix:
-        version: ${{ fromJSON(needs.check.outputs.versions) }}
+        include: ${{ fromJSON(needs.check.outputs.uploads) }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: wheels-${{ matrix.version }}
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Keep only this wheel
+        env:
+          WHEEL: ${{ matrix.wheel }}
+        run: |
+          test -f "dist/$WHEEL"
+          find dist -type f ! -name "$WHEEL" -delete
+      - id: attempt1
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
+      - if: steps.attempt1.outcome == 'failure'
+        run: sleep 30
+      - id: attempt2
+        if: steps.attempt1.outcome == 'failure'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+      - if: steps.attempt2.outcome == 'failure'
+        run: sleep 90
+      - if: steps.attempt2.outcome == 'failure'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  release:
+    name: Create GitHub release ${{ matrix.version }}
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        version: ${{ fromJSON(needs.check.outputs.versions) }}
+    steps:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

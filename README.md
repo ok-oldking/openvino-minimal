@@ -51,9 +51,10 @@ Do not install `openvino` and `openvino-minimal` in the same environment: both p
 ## Automatic sync
 
 A scheduled GitHub Actions workflow checks PyPI every day. For each stable `openvino` release
-(2026.4.1 and later) that has no `openvino-minimal` release yet, it downloads the upstream
+(2026.4.1 and later) with wheels missing from `openvino-minimal`, it downloads the upstream
 wheels, verifies their SHA-256 hashes, removes the files listed above, smoke-tests the result on
-Windows and Linux, publishes it to PyPI and creates a GitHub release.
+Windows and Linux, uploads each missing wheel to PyPI in its own job (with retries) and creates a
+GitHub release. A wheel that fails to upload is retried by the next run.
 
 Build locally:
 
