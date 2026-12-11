@@ -163,6 +163,20 @@ jobs:
           if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "openvino-minimal $VERSION" \
             --notes "CPU and NPU only build of [openvino $VERSION](https://pypi.org/project/openvino/$VERSION/). Install with \`pip install openvino-minimal==$VERSION\`."
+
+  latest:
+    name: Mark the newest release as latest
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Releases are created in parallel, so GitHub's own choice is arbitrary.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' | sort -V | tail -1)
+          gh release edit "$newest" --repo "$GITHUB_REPOSITORY" --latest
